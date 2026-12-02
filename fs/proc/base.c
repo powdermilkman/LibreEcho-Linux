@@ -2348,11 +2348,13 @@ static struct dentry *proc_map_files_lookup(struct inode *dir,
 	mm = mm_access(task, PTRACE_MODE_READ_FSCREDS);
 	if (IS_ERR_OR_NULL(mm)) {
 		/*
-		 * mm_access() reports a task without an mm (a kernel thread, or
-		 * an mm torn down during exit) as NULL, not as an error pointer.
-		 * No mapping can exist in that case.
+		 * A task without an mm (a kernel thread, or an mm torn down
+		 * during exit) has no mappings.  mm_access() reports it as
+		 * ERR_PTR(-ESRCH) since 6.1.193 and as NULL before that; keep
+		 * both mapped to -ENOENT, as map_files_d_revalidate() does.
 		 */
-		result = IS_ERR(mm) ? ERR_CAST(mm) : ERR_PTR(-ENOENT);
+		result = (!mm || mm == ERR_PTR(-ESRCH)) ? ERR_PTR(-ENOENT) :
+							  ERR_CAST(mm);
 		goto out_put_task;
 	}
 
@@ -2411,12 +2413,12 @@ proc_map_files_readdir(struct file *file, struct dir_context *ctx)
 	mm = mm_access(task, PTRACE_MODE_READ_FSCREDS);
 	if (IS_ERR_OR_NULL(mm)) {
 		/*
-		 * mm_access() reports a task without an mm (a kernel thread, or
-		 * an mm torn down during exit) as NULL, not as an error pointer,
-		 * so IS_ERR() alone is not enough here.  There are no mappings
-		 * to report in that case: the directory is simply empty.
+		 * A task without an mm (a kernel thread, or an mm torn down
+		 * during exit) has no mappings: the directory is simply empty.
+		 * mm_access() reports it as ERR_PTR(-ESRCH) since 6.1.193 and
+		 * as NULL before that, so handle both.
 		 */
-		ret = IS_ERR(mm) ? PTR_ERR(mm) : 0;
+		ret = (!mm || mm == ERR_PTR(-ESRCH)) ? 0 : PTR_ERR(mm);
 		goto out_put_task;
 	}
 

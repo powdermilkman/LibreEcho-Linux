@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Source contract for the procfs map_files mm_access() NULL guard.
 
-``mm_access()`` (kernel/fork.c) returns a plain ``NULL`` -- not an error
-pointer -- when the target task has no ``mm``: a kernel thread, or a task
-whose ``mm`` was torn down while it exits.  Only ``-EACCES`` and the
-``exec_update_lock`` failure are wrapped in ``ERR_PTR()``.
+Before 6.1.193, ``mm_access()`` (kernel/fork.c) returned a plain ``NULL`` --
+not an error pointer -- when the target task had no ``mm``; since the stable
+backport of "mm: refactor mm_access() to not return NULL" it returns
+``ERR_PTR(-ESRCH)`` instead.  Both forms are accepted and must map to the
+outcomes below.  A task has no ``mm`` when it is a kernel thread, or when
+its ``mm`` was torn down while it exits.
 
 ``proc_map_files_readdir()`` and ``proc_map_files_lookup()`` used to check
 only ``IS_ERR(mm)``, which is false for ``NULL``, so ``NULL`` reached
@@ -115,6 +117,9 @@ def check_site(body, name, null_outcome):
         re.search(rf"IS_ERR\s*\(\s*mm\s*\)\s*\?[^;]*?:\s*{spelled}", flattened)
         or re.search(rf"\belse\b[^;]*?=\s*{spelled}", flattened)
         or re.search(rf"!\s*mm\b[^;]*?=\s*{spelled}", flattened)
+        or re.search(
+            rf"ERR_PTR\s*\(\s*-ESRCH\s*\)\s*\)?\s*\?\s*{spelled}", flattened
+        )
     )
     if not maps_null:
         failures.append(
@@ -142,12 +147,29 @@ def check_mm_access_premise(text):
             "kernel/fork.c: mm_access() no longer obtains the mm via "
             "get_task_mm(): re-derive whether it can still return NULL"
         )
-    if "ERR_PTR(-ESRCH)" in body:
-        failures.append(
-            "kernel/fork.c: mm_access() now reports a missing mm as "
-            "ERR_PTR(-ESRCH): the map_files NULL handling must be re-derived"
-        )
     return failures
+
+
+def check_esrch_mapping(fork_text, body, name, null_outcome):
+    """Since 6.1.193 mm_access() reports a missing mm as ERR_PTR(-ESRCH).
+
+    When it does, the site must map -ESRCH to the documented no-mm outcome
+    as well, or the empty-directory / -ENOENT contract silently becomes
+    -ESRCH.
+    """
+    mm_body = function_body(fork_text, "struct mm_struct *mm_access(") or ""
+    if "ERR_PTR(-ESRCH)" not in mm_body:
+        return []
+    segment, _ = guard_segment(body)
+    flattened = re.sub(r"\s+", " ", segment or "")
+    outcome = re.escape(null_outcome)
+    spelled = rf"(?:ERR_PTR\s*\(\s*{outcome}\s*\)|{outcome})(?!\w)"
+    if re.search(rf"ERR_PTR\s*\(\s*-ESRCH\s*\)\s*\)?\s*\?\s*{spelled}", flattened):
+        return []
+    return [
+        f"{name}() does not map mm_access()'s ERR_PTR(-ESRCH) (no mm) to "
+        f"{null_outcome}"
+    ]
 
 
 def main():
@@ -178,6 +200,11 @@ def main():
             failures.append(f"fs/proc/base.c: {name}() body not found")
             continue
         failures.extend(check_site(body, name, null_outcome))
+        failures.extend(
+            check_esrch_mapping(
+                FORK_C.read_text(encoding="utf-8"), body, name, null_outcome
+            )
+        )
 
     if failures:
         print("procfs map_files NULL mm contract: FAIL")
