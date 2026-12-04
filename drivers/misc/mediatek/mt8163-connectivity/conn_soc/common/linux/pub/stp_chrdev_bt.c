@@ -33,6 +33,7 @@
 #endif
 #include <linux/printk.h>
 #include <linux/uio.h>
+#include <asm/unaligned.h>
 
 #ifdef CONFIG_MTK_MT8163_BLUEZ_HCI
 #include <net/bluetooth/bluetooth.h>
@@ -236,6 +237,33 @@ static int mtk_bt_hci_flush(struct hci_dev *hdev)
 	return 0;
 }
 
+/*
+ * The MT8163 BTIF firmware answers Read Local Supported Commands with bytes
+ * 25-28 (the LE commands) all zero, although it accepts LE scan, advertising
+ * and connection commands.  hci_le_set_event_mask_sync() derives the LE event
+ * mask from those bytes, so LE Advertising Report stayed masked: an LE scan
+ * ran with no report ever delivered, and the Home Assistant Bluetooth proxy
+ * saw nothing.  Mark the LE 4.0 commands whose only use in the core is that
+ * event mask: Set Scan Enable and Create Connection (byte 26), Connection
+ * Update and Read Remote Used Features (byte 27).  Bits that change which
+ * init commands the core sends (accept list, advertising TX power) are left
+ * as the controller reported them.
+ */
+static void mtk_bt_fix_supported_commands(struct sk_buff *skb)
+{
+	u8 *ev = skb->data;
+
+	/* Command Complete: code, plen, ncmd, opcode (le16), status, commands[64] */
+	if (bt_cb(skb)->pkt_type != HCI_EVENT_PKT || skb->len < 6 + 64 ||
+	    ev[0] != HCI_EV_CMD_COMPLETE ||
+	    get_unaligned_le16(ev + 3) != HCI_OP_READ_LOCAL_COMMANDS || ev[5])
+		return;
+	if (!ev[6 + 26] && !ev[6 + 27])
+		pr_info("ECHO_BT_HCI: controller lists no LE commands; enabling LE event reports\n");
+	ev[6 + 26] |= 0x08 | 0x10;
+	ev[6 + 27] |= 0x04 | 0x20;
+}
+
 static void mtk_bt_hci_receive(const UINT8 *data, INT32 size)
 {
 	struct sk_buff *skb;
@@ -258,6 +286,7 @@ static void mtk_bt_hci_receive(const UINT8 *data, INT32 size)
 	}
 	bt_cb(skb)->pkt_type = data[0];
 	memcpy(skb_put(skb, size - 1), data + 1, size - 1);
+	mtk_bt_fix_supported_commands(skb);
 	skb->dev = (void *)mtk_hci.hdev;
 
 	result = hci_recv_frame(mtk_hci.hdev, skb);
