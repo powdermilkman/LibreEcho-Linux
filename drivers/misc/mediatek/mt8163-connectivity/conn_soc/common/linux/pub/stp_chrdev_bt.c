@@ -191,10 +191,10 @@ static void mtk_bt_hci_work(struct work_struct *work)
 
 		skb_push(skb, 1);
 		skb->data[0] = pkt_type;
-		pr_info("ECHO_BT_HCI_TX: type=0x%02x len=%u\n", pkt_type, skb->len);
+		pr_debug("ECHO_BT_HCI_TX: type=0x%02x len=%u\n", pkt_type, skb->len);
 		result = mtk_wcn_stp_send_data(skb->data, skb->len,
 					       BT_TASK_INDX);
-		pr_info("ECHO_BT_HCI_TX: result=%d\n", result);
+		pr_debug("ECHO_BT_HCI_TX: result=%d\n", result);
 		if (result <= 0) {
 			hci->hdev->stat.err_tx++;
 			skb_pull(skb, 1);
@@ -271,7 +271,7 @@ static void mtk_bt_hci_receive(const UINT8 *data, INT32 size)
 
 	if (!mtk_hci.hdev || size <= 0)
 		return;
-	pr_info("ECHO_BT_HCI_RX: size=%d type=0x%02x\n", size, data[0]);
+	pr_debug("ECHO_BT_HCI_RX: size=%d type=0x%02x\n", size, data[0]);
 
 	/* The STP transport delivers a complete HCI frame whose first byte is
 	 * the packet type (command/ACL/SCO/event).  Modern kernels removed
