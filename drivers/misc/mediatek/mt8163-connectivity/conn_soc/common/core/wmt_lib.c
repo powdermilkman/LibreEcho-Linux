@@ -73,7 +73,17 @@ static const WMT_IC_PIN_STATE cmb_aif2pin_stat[] = {
 
 #if CFG_WMT_PS_SUPPORT
 static UINT32 gPsIdleTime = STP_PSM_IDLE_TIME_SLEEP;
-static UINT32 gPsEnable = 1;
+/*
+ * STP power save is off by default on LibreEcho.  The Echo is mains powered,
+ * so chip sleep saves nothing, and the PSM idle timer is only restarted by
+ * host TX: with the Bluetooth proxy streaming LE advertising reports the host
+ * keeps sending the sleep command while the chip is mid-RX.  After ~12 h of
+ * that one handshake went unanswered (opfunc_pwr_sv: read SLEEP_EVT fail),
+ * the whole-chip reset failed and wlan0 was gone until a power cycle.
+ * "echo 0x0 0x1388 > /proc/driver/wmt_dbg" (idle ms, hex) still turns it
+ * on for testing; "echo 0x0 0x0" turns it off again.
+ */
+static UINT32 gPsEnable;
 static PF_WMT_SDIO_PSOP sdio_own_ctrl;
 #endif
 
@@ -474,6 +484,11 @@ INT32 wmt_lib_ps_enable(VOID)
 {
 	if (gPsEnable)
 		mtk_wcn_stp_psm_enable(gPsIdleTime);
+	else if (!mtk_wcn_stp_psm_is_disabled())
+		/* STP starts (and comes back from a chip reset) with its sleep
+		 * monitor armed; with PSM off it must be disabled explicitly or
+		 * the idle timer still sends the sleep command. */
+		mtk_wcn_stp_psm_disable();
 
 	return 0;
 }
