@@ -1676,6 +1676,15 @@ extern INT32 mtk_wcn_stp_psm_disable(VOID)
 #endif
 }
 
+/* 1 when the STP sleep monitor is off (or STP is not up yet, so there is
+ * nothing to turn off); 0 while it may still put the chip to sleep. */
+INT32 mtk_wcn_stp_psm_is_disabled(VOID)
+{
+	if (!STP_IS_READY(stp_core_ctx) || !STP_PSM_CORE(stp_core_ctx))
+		return 1;
+	return stp_psm_is_disable(STP_PSM_CORE(stp_core_ctx)) ? 1 : 0;
+}
+
 extern INT32 mtk_wcn_stp_psm_reset(VOID)
 {
 	return stp_psm_reset(STP_PSM_CORE(stp_core_ctx));

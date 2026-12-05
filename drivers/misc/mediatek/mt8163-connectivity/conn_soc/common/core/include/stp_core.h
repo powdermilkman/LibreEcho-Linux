@@ -544,6 +544,7 @@ extern int mtk_wcn_stp_set_psm_state(MTKSTP_PSM_STATE_T state);
 *  0: Sccuess  Negative value: Fail
 *****************************************************************************/
 extern int mtk_wcn_stp_psm_enable(int idle_time_to_sleep);
+extern INT32 mtk_wcn_stp_psm_is_disabled(VOID);
 
 /*****************************************************************************
 * FUNCTION
