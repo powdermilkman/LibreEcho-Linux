@@ -33,6 +33,7 @@
 #endif
 #include <linux/printk.h>
 #include <linux/uio.h>
+#include <linux/of.h>
 #include <asm/unaligned.h>
 
 #ifdef CONFIG_MTK_MT8163_BLUEZ_HCI
@@ -167,6 +168,78 @@ static int mtk_bt_hci_open(struct hci_dev *hdev)
 	set_bit(HCI_RUNNING, &hdev->flags);
 	mtk_wcn_stp_set_bluez(1);
 	pr_info("ECHO_BT_HCI_OPEN: complete\n");
+	return 0;
+}
+
+/*
+ * The controller boots with MediaTek's default address 00:00:46:xx:xx:xx
+ * (the start of the bt_mfg calibration record), so every Echo looked like
+ * the same radio and Home Assistant merged their Bluetooth scanners.  The
+ * real per-device address is in idme bt_mac_addr (12 hex digits, most
+ * significant byte first).  MediaTek combo chips take a new address with
+ * vendor command 0xfc1a (bdaddr in HCI byte order), sent from setup so
+ * Read BD_ADDR during init reports the new address.
+ */
+#define MTK_HCI_OP_SET_BDADDR 0xfc1a
+
+static int mtk_bt_set_bdaddr(struct hci_dev *hdev, const bdaddr_t *bdaddr)
+{
+	struct sk_buff *skb;
+
+	skb = __hci_cmd_sync(hdev, MTK_HCI_OP_SET_BDADDR, sizeof(*bdaddr),
+			     bdaddr, HCI_INIT_TIMEOUT);
+	if (IS_ERR(skb))
+		return PTR_ERR(skb);
+	kfree_skb(skb);
+	return 0;
+}
+
+static int mtk_bt_idme_bdaddr(bdaddr_t *bdaddr)
+{
+	struct device_node *np;
+	const char *value;
+	int length, i, hi, lo, result = -ENOENT;
+
+	np = of_find_node_by_path("/idme/bt_mac_addr");
+	if (!np)
+		return -ENOENT;
+	value = of_get_property(np, "value", &length);
+	if (value && length >= 12) {
+		result = 0;
+		for (i = 0; i < 6; i++) {
+			hi = hex_to_bin(value[2 * i]);
+			lo = hex_to_bin(value[2 * i + 1]);
+			if (hi < 0 || lo < 0) {
+				result = -EINVAL;
+				break;
+			}
+			bdaddr->b[5 - i] = (u8)(hi << 4 | lo);
+		}
+		if (!result && !bacmp(bdaddr, BDADDR_ANY))
+			result = -EINVAL;
+	}
+	of_node_put(np);
+	return result;
+}
+
+/* Runs on every power-on (HCI_QUIRK_NON_PERSISTENT_SETUP): close() turns the
+ * BT function off, which drops the address.  A failure keeps the default
+ * address rather than leaving Bluetooth unusable. */
+static int mtk_bt_hci_setup(struct hci_dev *hdev)
+{
+	bdaddr_t bdaddr;
+	int result;
+
+	if (bacmp(&hdev->public_addr, BDADDR_ANY))
+		bacpy(&bdaddr, &hdev->public_addr);
+	else if (mtk_bt_idme_bdaddr(&bdaddr))
+		return 0;
+	result = mtk_bt_set_bdaddr(hdev, &bdaddr);
+	if (result)
+		pr_warn("ECHO_BT_HCI: setting the idme Bluetooth address failed: %d\n",
+			result);
+	else
+		pr_info("ECHO_BT_HCI: Bluetooth address set from idme\n");
 	return 0;
 }
 
@@ -309,6 +382,9 @@ static int mtk_bt_hci_init(void)
 	 * a non-success status for Read Local Extended Features.  Those optional
 	 * pages are not needed for the BR/EDR transport used by this board. */
 	set_bit(HCI_QUIRK_BROKEN_LOCAL_EXT_FEATURES_PAGE_2, &mtk_hci.hdev->quirks);
+	set_bit(HCI_QUIRK_NON_PERSISTENT_SETUP, &mtk_hci.hdev->quirks);
+	mtk_hci.hdev->setup = mtk_bt_hci_setup;
+	mtk_hci.hdev->set_bdaddr = mtk_bt_set_bdaddr;
 	mtk_hci.hdev->open = mtk_bt_hci_open;
 	mtk_hci.hdev->close = mtk_bt_hci_close;
 	mtk_hci.hdev->send = mtk_bt_hci_send;
