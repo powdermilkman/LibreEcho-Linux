@@ -3189,6 +3189,7 @@ static int hci_passive_scan_sync(struct hci_dev *hdev)
 	u8 filter_policy;
 	u16 window, interval;
 	u8 filter_dups = LE_SCAN_FILTER_DUP_ENABLE;
+	u8 scan_type = LE_SCAN_PASSIVE;
 	int err;
 
 	if (hdev->scanning_paused) {
@@ -3290,11 +3291,16 @@ static int hci_passive_scan_sync(struct hci_dev *hdev)
 	if (hci_dev_test_flag(hdev, HCI_MESH)) {
 		filter_policy = 0;
 		filter_dups = LE_SCAN_FILTER_DUP_DISABLE;
+		/* A mesh receiver set up with enable 0x02 scans actively. */
+		if (hci_dev_test_flag(hdev, HCI_MESH_ACTIVE))
+			scan_type = LE_SCAN_ACTIVE;
 	}
 
-	bt_dev_dbg(hdev, "LE passive scan with acceptlist = %d", filter_policy);
+	bt_dev_dbg(hdev, "LE %s scan with acceptlist = %d",
+		   scan_type == LE_SCAN_ACTIVE ? "active" : "passive",
+		   filter_policy);
 
-	return hci_start_scan_sync(hdev, LE_SCAN_PASSIVE, interval, window,
+	return hci_start_scan_sync(hdev, scan_type, interval, window,
 				   own_addr_type, filter_policy, filter_dups);
 }
 
