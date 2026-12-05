@@ -2133,6 +2133,13 @@ static int set_mesh_sync(struct hci_dev *hdev, void *data)
 	else
 		hci_dev_clear_flag(hdev, HCI_MESH);
 
+	/* LibreEcho: enable 0x02 runs the receiver scan actively, so scan
+	 * responses reach a Bluetooth proxy that asked for them. */
+	if (cp->enable == 0x02)
+		hci_dev_set_flag(hdev, HCI_MESH_ACTIVE);
+	else
+		hci_dev_clear_flag(hdev, HCI_MESH_ACTIVE);
+
 	hdev->le_scan_interval = __le16_to_cpu(cp->period);
 	hdev->le_scan_window = __le16_to_cpu(cp->window);
 
@@ -2160,7 +2167,7 @@ static int set_mesh(struct sock *sk, struct hci_dev *hdev, void *data, u16 len)
 		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_SET_MESH_RECEIVER,
 				       MGMT_STATUS_NOT_SUPPORTED);
 
-	if (cp->enable != 0x00 && cp->enable != 0x01)
+	if (cp->enable > 0x02)
 		return mgmt_cmd_status(sk, hdev->id, MGMT_OP_SET_MESH_RECEIVER,
 				       MGMT_STATUS_INVALID_PARAMS);
 
@@ -4735,6 +4742,7 @@ static int set_mgmt_mesh_func(struct sock *sk, struct hci_dev *hdev,
 						     HCI_MESH_EXPERIMENTAL);
 	} else {
 		hci_dev_clear_flag(hdev, HCI_MESH);
+		hci_dev_clear_flag(hdev, HCI_MESH_ACTIVE);
 		changed = hci_dev_test_and_clear_flag(hdev,
 						      HCI_MESH_EXPERIMENTAL);
 	}
