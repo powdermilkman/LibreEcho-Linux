@@ -197,6 +197,12 @@ static void le_scan_cleanup(struct work_struct *work)
 
 	if (c == conn) {
 		hci_connect_le_scan_cleanup(conn, 0x00);
+		/* The attempt is abandoned: let L2CAP tear down its side
+		 * (l2cap_conn_del) as for any failed connection, or the
+		 * l2cap_conn and its hci_chan would never be released.
+		 */
+		conn->state = BT_CLOSED;
+		hci_connect_cfm(conn, HCI_ERROR_LOCAL_HOST_TERM);
 		hci_conn_cleanup(conn);
 	}
 
@@ -2775,6 +2781,17 @@ struct hci_chan *hci_chan_create(struct hci_conn *conn)
 	return chan;
 }
 
+/* Take chan off its connection's list once, whichever of hci_chan_del()
+ * and hci_chan_list_flush() gets there first.
+ */
+static bool hci_chan_unlink(struct hci_chan *chan)
+{
+	if (test_and_set_bit(HCI_CHAN_UNLINKED, &chan->flags))
+		return false;
+	list_del_rcu(&chan->list);
+	return true;
+}
+
 void hci_chan_del(struct hci_chan *chan)
 {
 	struct hci_conn *conn = chan->conn;
@@ -2782,7 +2799,7 @@ void hci_chan_del(struct hci_chan *chan)
 
 	BT_DBG("%s hcon %p chan %p", hdev->name, conn, chan);
 
-	list_del_rcu(&chan->list);
+	hci_chan_unlink(chan);
 
 	synchronize_rcu();
 
@@ -2795,14 +2812,24 @@ void hci_chan_del(struct hci_chan *chan)
 	kfree(chan);
 }
 
+/* Every hci_chan belongs to an l2cap_conn, and l2cap_conn_free() frees it
+ * with hci_chan_del().  The hci_conn can go first (a link that dropped or a
+ * pending LE connection that was given up while its socket is still open),
+ * so only unlink the channels here: freeing them too made the later
+ * l2cap_conn_free() delete a freed channel and oops on the poisoned list.
+ * Each channel holds a reference on conn, which keeps conn's memory until
+ * the channel is freed.
+ */
 void hci_chan_list_flush(struct hci_conn *conn)
 {
 	struct hci_chan *chan, *n;
 
 	BT_DBG("hcon %p", conn);
 
-	list_for_each_entry_safe(chan, n, &conn->chan_list, list)
-		hci_chan_del(chan);
+	list_for_each_entry_safe(chan, n, &conn->chan_list, list) {
+		if (hci_chan_unlink(chan))
+			set_bit(HCI_CONN_DROP, &conn->flags);
+	}
 }
 
 static struct hci_chan *__hci_chan_lookup_handle(struct hci_conn *hcon,

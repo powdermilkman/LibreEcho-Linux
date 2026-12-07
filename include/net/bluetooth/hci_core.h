@@ -763,7 +763,11 @@ struct hci_chan {
 	struct sk_buff_head data_q;
 	unsigned int	sent;
 	__u8		state;
+	unsigned long	flags;
 };
+
+/* hci_chan flags */
+#define HCI_CHAN_UNLINKED	0	/* off its hci_conn's chan_list */
 
 struct hci_conn_params {
 	struct list_head list;
