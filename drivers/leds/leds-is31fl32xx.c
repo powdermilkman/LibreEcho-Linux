@@ -369,37 +369,73 @@ static int is31fl32xx_init_regs(struct is31fl32xx_priv *priv)
 #define IS31FL3236_CTRL_SL_SHIFT	1
 #define IS31FL3236_SCALE_MAX		3
 
+/*
+ * The chip auto-increments the register address while data keeps arriving,
+ * so a whole bank (36 PWM or 36 LED control registers) goes out as one I2C
+ * message: 37 bytes instead of 36 separate 3-byte SMBus transactions.  At
+ * 100 kHz the per-register path took tens of milliseconds per frame, which
+ * capped and jittered the ring's frame rate.  If the adapter refuses a plain
+ * I2C message, fall back to per-register writes.
+ */
+static int is31fl3236_write_bank(struct is31fl32xx_priv *priv, u8 base,
+				 const u8 *values)
+{
+	u8 buf[1 + ARRAY_SIZE(priv->frame)];
+	unsigned int i;
+	int ret;
+
+	if (i2c_check_functionality(priv->client->adapter, I2C_FUNC_I2C)) {
+		buf[0] = base;
+		memcpy(buf + 1, values, ARRAY_SIZE(priv->frame));
+		ret = i2c_master_send(priv->client, buf, sizeof(buf));
+		if (ret == sizeof(buf))
+			return 0;
+		dev_warn_ratelimited(&priv->client->dev,
+				     "block write to 0x%02X failed (%d), using per-register writes\n",
+				     base, ret);
+	}
+	for (i = 0; i < ARRAY_SIZE(priv->frame); i++) {
+		ret = is31fl32xx_write(priv, base + i, values[i]);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 static int is31fl3236_update_frame(struct is31fl32xx_priv *priv,
 				   const u8 *frame, const u8 *scale)
 {
 	const struct is31fl32xx_chipdef *cdef = priv->cdef;
+	u8 pwm[ARRAY_SIZE(priv->frame)];
+	u8 ctrl[ARRAY_SIZE(priv->frame)];
+	bool scale_changed = !priv->scale_valid;
 	unsigned int i;
 	int ret;
 
+	/* Userspace order is the ring's; channel_offset maps it to registers. */
 	for (i = 0; i < ARRAY_SIZE(priv->frame); i++) {
 		u8 channel = (i + priv->channel_offset) % ARRAY_SIZE(priv->frame);
 
-		if (priv->scale_valid && priv->scale[i] == scale[i])
-			continue;
+		pwm[channel] = frame[i];
+		ctrl[channel] = IS31FL3236_CTRL_OUT_ON |
+				(scale[i] << IS31FL3236_CTRL_SL_SHIFT);
+		if (priv->scale[i] != scale[i])
+			scale_changed = true;
+	}
+
+	if (scale_changed) {
 		/* Until the Update write lands the cache no longer matches. */
 		priv->scale_valid = false;
-		ret = is31fl32xx_write(priv,
-				       cdef->led_control_register_base + channel,
-				       IS31FL3236_CTRL_OUT_ON |
-				       (scale[i] << IS31FL3236_CTRL_SL_SHIFT));
+		ret = is31fl3236_write_bank(priv,
+					    cdef->led_control_register_base,
+					    ctrl);
 		if (ret)
 			return ret;
 	}
 
-	for (i = 0; i < ARRAY_SIZE(priv->frame); i++) {
-		u8 channel = (i + priv->channel_offset) % ARRAY_SIZE(priv->frame);
-
-		ret = is31fl32xx_write(priv,
-				       cdef->pwm_register_base + channel,
-				       frame[i]);
-		if (ret)
-			return ret;
-	}
+	ret = is31fl3236_write_bank(priv, cdef->pwm_register_base, pwm);
+	if (ret)
+		return ret;
 
 	ret = is31fl32xx_write(priv, cdef->pwm_update_reg, 0);
 	if (ret)
