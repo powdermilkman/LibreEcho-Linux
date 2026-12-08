@@ -1659,7 +1659,11 @@
 			status = "okay";
 			pinctrl-names = "default";
 			pinctrl-0 = <0x1f>;
-			clock-frequency = <0x186a0>;
+			/* 400 kHz fast mode: every device here (IS31FL3236 ring,
+			   TSL2584/TSL2540 light sensors, TLV320AIC3101 mic ADCs) is
+			   rated for it, and the ring sends a frame up to 60 times a
+			   second.  Was 100 kHz (0x186a0). */
+			clock-frequency = <400000>;
 
 			is31fl3236@3F {
 				compatible = "issi,is31fl3236";

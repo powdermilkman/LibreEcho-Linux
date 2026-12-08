@@ -12,7 +12,9 @@ The contract:
 - LED control registers are written with OUT kept on and SL in bits 2:1, at
   the same channel offset as the PWM registers, before the single Update
   write that latches PWM and control together;
-- unchanged scales are skipped, and the cache is only trusted after a
+- each bank (36 control or 36 PWM registers) goes out as one auto-increment
+  I2C message, falling back to per-register writes if the adapter refuses;
+- an unchanged control bank is skipped, and the cache is only trusted after a
   successful Update, so a failed write rewrites every control register;
 - the legacy ``frame`` attribute keeps its 72-character format and drives
   every channel at full current.
@@ -62,8 +64,8 @@ class Is31fl3236ScaledFrameContractTests(unittest.TestCase):
 
     def test_update_writes_control_then_pwm_then_one_latch(self) -> None:
         body = function(self.source, "is31fl3236_update_frame")
-        ctrl = body.index("cdef->led_control_register_base + channel")
-        pwm = body.index("cdef->pwm_register_base + channel")
+        ctrl = body.index("cdef->led_control_register_base,")
+        pwm = body.index("is31fl3236_write_bank(priv, cdef->pwm_register_base, pwm)")
         latch = body.index("cdef->pwm_update_reg, 0")
         self.assertLess(ctrl, pwm)
         self.assertLess(pwm, latch)
@@ -71,13 +73,29 @@ class Is31fl3236ScaledFrameContractTests(unittest.TestCase):
         self.assertIn("IS31FL3236_CTRL_OUT_ON |", body)
         self.assertIn("scale[i] << IS31FL3236_CTRL_SL_SHIFT", body)
         self.assertEqual(
-            body.count("(i + priv->channel_offset) % ARRAY_SIZE(priv->frame)"), 2
+            body.count("(i + priv->channel_offset) % ARRAY_SIZE(priv->frame)"), 1
+        )
+        self.assertIn("pwm[channel] = frame[i];", body)
+        self.assertIn("ctrl[channel] = IS31FL3236_CTRL_OUT_ON |", body)
+
+    def test_banks_are_one_auto_increment_message(self) -> None:
+        body = function(self.source, "is31fl3236_write_bank")
+        self.assertIn("i2c_check_functionality(priv->client->adapter, I2C_FUNC_I2C)", body)
+        self.assertIn("i2c_master_send(priv->client, buf, sizeof(buf))", body)
+        self.assertIn("buf[0] = base;", body)
+        # Per-register fallback when the adapter refuses the message.
+        self.assertLess(
+            body.index("i2c_master_send"),
+            body.index("is31fl32xx_write(priv, base + i, values[i])"),
         )
 
     def test_scale_cache_is_trusted_only_after_latch(self) -> None:
         body = function(self.source, "is31fl3236_update_frame")
-        self.assertIn("priv->scale_valid && priv->scale[i] == scale[i]", body)
+        self.assertIn("bool scale_changed = !priv->scale_valid;", body)
+        self.assertIn("priv->scale[i] != scale[i]", body)
         self.assertIn("priv->scale_valid = false;", body)
+        self.assertLess(body.index("if (scale_changed)"),
+                        body.index("cdef->led_control_register_base,"))
         latch = body.index("cdef->pwm_update_reg, 0")
         valid = body.index("priv->scale_valid = true;")
         self.assertLess(latch, valid)
